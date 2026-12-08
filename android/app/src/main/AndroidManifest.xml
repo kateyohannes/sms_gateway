@@ -12,6 +12,11 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
+    <!-- QR enrollment scanner (CAMERA permission comes from mobile_scanner); optional so camera-less devices can install -->
+    <uses-feature
+        android:name="android.hardware.camera"
+        android:required="false" />
+
     <!-- Declare telephony capability as optional to permit non-telephony devices -->
     <uses-feature
         android:name="android.hardware.telephony"

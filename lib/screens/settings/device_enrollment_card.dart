@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:sms_mobile_gateway/models/system_settings.dart';
+import 'package:sms_mobile_gateway/screens/enrollment/qr_scan_screen.dart';
 import 'package:sms_mobile_gateway/services/sync/backend_sync_service.dart';
 import 'package:sms_mobile_gateway/theme/app_shapes.dart';
 import 'package:sms_mobile_gateway/theme/gateway_colors_extension.dart';
@@ -76,6 +77,19 @@ class _DeviceEnrollmentCardState extends State<DeviceEnrollmentCard> {
       widget.onEnrolled?.call(url);
       AppSnackbar.show(context, message: 'Enrolled as ${result.deviceId}', isSuccess: true);
     }
+  }
+
+  /// Opens the camera; a scanned dashboard QR fills the URL and code and enrolls at once.
+  Future<void> _scan() async {
+    final qr = await Navigator.of(context).push<EnrollmentQr>(
+      MaterialPageRoute(builder: (_) => const QrScanScreen()),
+    );
+    if (qr == null || !mounted) return;
+    setState(() {
+      if (qr.url != null) _urlController.text = _baseUrl(qr.url!);
+      _codeController.text = qr.code;
+    });
+    if (_urlController.text.trim().startsWith('http')) await _enroll();
   }
 
   Future<void> _forget() async {
@@ -157,6 +171,15 @@ class _DeviceEnrollmentCardState extends State<DeviceEnrollmentCard> {
               'In the dashboard open Devices → Add device, then enter the backend URL and the one-time code shown there.',
               style: GoogleFonts.inter(fontSize: 12, color: g.outline),
             ),
+            const SizedBox(height: 12),
+            AppButton(
+              label: 'Scan QR code',
+              height: 40,
+              icon: const Icon(Icons.qr_code_scanner, size: 16),
+              onPressed: _busy ? null : _scan,
+            ),
+            const SizedBox(height: 12),
+            Text('or enter it manually', style: GoogleFonts.inter(fontSize: 12, color: g.outline)),
             const SizedBox(height: 12),
             AppTextField(
               label: 'BACKEND URL',
