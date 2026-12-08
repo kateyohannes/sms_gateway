@@ -16,6 +16,7 @@ import (
 	"sms_gateway_backend/internal"
 	deviceApp "sms_gateway_backend/internal/device/application"
 	deviceDomain "sms_gateway_backend/internal/device/domain"
+	"sms_gateway_backend/internal/queue"
 	smsApp "sms_gateway_backend/internal/sms/application"
 	smsDomain "sms_gateway_backend/internal/sms/domain"
 	"sms_gateway_backend/pkg/httputils"
@@ -346,7 +347,8 @@ func TestAuthMethodsAndPingEndpoints(t *testing.T) {
 }
 
 func TestHeartbeatNotFoundAndOfflineAndPullFlow(t *testing.T) {
-	r, _, _, _ := setupTestServer(t)
+	app := newTestApp(t, t.TempDir(), nil)
+	r := app.Router()
 
 	// Heartbeat for unregistered device should return 404 so mobile re-registers
 	hbPayload, _ := json.Marshal(map[string]any{
@@ -377,6 +379,10 @@ func TestHeartbeatNotFoundAndOfflineAndPullFlow(t *testing.T) {
 	if smsW.Code != http.StatusCreated {
 		t.Fatalf("expected 201 queued SMS, got %d: %s", smsW.Code, smsW.Body.String())
 	}
+
+	// Wait until the dispatch job has run and snoozed (no device yet). Otherwise it
+	// can run after registration below and claim the message before the pull does.
+	waitForSnooze(t, app.Queue(), smsApp.QueueDispatch)
 
 	// Register device
 	regPayload, _ := json.Marshal(map[string]any{
@@ -534,4 +540,24 @@ func TestConfigValidateRejectsWeakKeys(t *testing.T) {
 	if err := (config.Config{APIKey: "a-long-random-test-key-123"}).Validate(); err != nil {
 		t.Errorf("unexpected error: %v", err)
 	}
+}
+
+// waitForSnooze blocks until queue name has snoozed at least one job. A snoozed
+// job is not redelivered for its snooze window, so the caller has that long to act.
+func waitForSnooze(t *testing.T, q *queue.Manager, name string) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		stats, err := q.Stats(t.Context())
+		if err != nil {
+			t.Fatalf("queue stats: %v", err)
+		}
+		for _, st := range stats {
+			if st.Name == name && st.Snoozed > 0 {
+				return
+			}
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("queue %s never snoozed a job", name)
 }
