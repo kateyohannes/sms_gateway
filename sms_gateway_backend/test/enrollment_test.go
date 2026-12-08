@@ -161,3 +161,38 @@ func TestDeviceCanListenToEventStream(t *testing.T) {
 		t.Fatalf("first SSE line = %q", line)
 	}
 }
+
+func TestDeviceVerifyEndpoint(t *testing.T) {
+	r, _, _, _ := setupTestServer(t)
+
+	// No token, a bogus token and the shared admin key are all "not tokenized".
+	if c, _ := apiCallAs(t, r, "", http.MethodGet, "/v1/devices/verify", nil); c != http.StatusUnauthorized {
+		t.Fatalf("no token: want 401, got %d", c)
+	}
+	if c, _ := apiCallAs(t, r, "gwd_bogus", http.MethodGet, "/v1/devices/verify", nil); c != http.StatusUnauthorized {
+		t.Fatalf("bogus token: want 401, got %d", c)
+	}
+	if c, _ := apiCall(t, r, http.MethodGet, "/v1/devices/verify", nil); c != http.StatusUnauthorized {
+		t.Fatalf("admin key: want 401, got %d", c)
+	}
+
+	_, code := newCode(t, r, 30)
+	_, res := enroll(t, r, code, "dev_verify")
+	token := res["data"].(map[string]any)["device_token"].(string)
+
+	c, res := apiCallAs(t, r, token, http.MethodGet, "/v1/devices/verify", nil)
+	if c != http.StatusOK {
+		t.Fatalf("valid token: want 200, got %d %v", c, res)
+	}
+	if d := res["data"].(map[string]any); d["tokenized"] != true || d["device_id"] != "dev_verify" {
+		t.Fatalf("verify data = %v", d)
+	}
+
+	// After revoke the same token is no longer tokenized.
+	if c, _ := apiCall(t, r, http.MethodPost, "/v1/devices/dev_verify/revoke", nil); c != http.StatusOK {
+		t.Fatalf("revoke: %d", c)
+	}
+	if c, _ := apiCallAs(t, r, token, http.MethodGet, "/v1/devices/verify", nil); c != http.StatusUnauthorized {
+		t.Fatalf("revoked token: want 401, got %d", c)
+	}
+}

@@ -218,6 +218,7 @@ class BackendSyncService {
   /// never enrolled, or an admin revoked it. Drop stale credentials and say so.
   Future<void> _onUnauthorized(SystemSettings settings) async {
     _isRegistered = false;
+    await _apiClient.cache?.markNotTokenized();
     if (settings.isEnrolled) {
       await settingsRepository.saveSettings(settings.withoutEnrollment());
       await gatewayRepository.recordLog(
@@ -269,6 +270,7 @@ class BackendSyncService {
         enrolledAt: DateTime.now().toUtc().toIso8601String(),
         gatewayEnabled: true,
       ));
+      await _apiClient.cache?.markTokenized(verified: true);
       await gatewayRepository.recordLog(level: LogLevel.auth, message: 'Enrolled with backend as $enrolledId');
       await registerDevice();
       return EnrollmentResult.success(enrolledId);
@@ -282,7 +284,42 @@ class BackendSyncService {
     final settings = await settingsRepository.getSettings();
     await markOffline();
     await settingsRepository.saveSettings(settings.withoutEnrollment());
+    await _apiClient.cache?.markNotTokenized();
     await gatewayRepository.recordLog(level: LogLevel.auth, message: 'Enrollment removed from this phone');
+  }
+
+  /// Asks the backend whether this phone's device token is still valid
+  /// (GET /v1/devices/verify). A confirmation younger than [maxAge] is reused
+  /// from Hive instead of calling the backend. Returns false only when the
+  /// phone is definitely not tokenized: no token, or the backend rejected it
+  /// (which also clears the stale credentials). If the backend is unreachable
+  /// the stored token is trusted, so an outage never locks the phone out.
+  Future<bool> verifyEnrollment({Duration maxAge = const Duration(hours: 1)}) async {
+    final settings = await settingsRepository.getSettings();
+    final cache = _apiClient.cache;
+    if (!settings.isEnrolled) {
+      await cache?.markNotTokenized();
+      return false;
+    }
+    final verifiedAt = cache?.verifiedAt;
+    if (verifiedAt != null && DateTime.now().difference(verifiedAt) < maxAge) {
+      return true;
+    }
+    final res = await _apiClient.getJson(
+      _apiClient.resolveApiUrl(settings.apiEndpoint, '/devices/verify'),
+      apiKey: settings.outgoingKey,
+      authMethod: settings.outgoingAuthMethod,
+    );
+    if (res.isSuccess && res.json?['data']?['tokenized'] == true) {
+      await cache?.markTokenized(verified: true);
+      return true;
+    }
+    if (res.statusCode == 401 || res.statusCode == 403) {
+      await _onUnauthorized(settings);
+      return false;
+    }
+    await cache?.markTokenized(verified: false);
+    return true;
   }
 
   Future<bool> sendHeartbeat() async {

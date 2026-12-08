@@ -21,7 +21,9 @@ import 'package:sms_mobile_gateway/repositories/real_gateway_repository.dart';
 import 'package:sms_mobile_gateway/repositories/real_settings_repository.dart';
 import 'package:sms_mobile_gateway/repositories/settings_repository.dart';
 import 'package:sms_mobile_gateway/repositories/sms_repository.dart';
+import 'package:sms_mobile_gateway/screens/enrollment/enrollment_gate.dart';
 import 'package:sms_mobile_gateway/screens/main_scaffold.dart';
+import 'package:sms_mobile_gateway/services/cache/hive_cache.dart';
 import 'package:sms_mobile_gateway/services/server/http_gateway_server.dart';
 import 'package:sms_mobile_gateway/services/sms/native_sms_service.dart';
 import 'package:sms_mobile_gateway/services/sms/sms_service.dart';
@@ -35,7 +37,8 @@ Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
 
   final smsService = NativeSmsService();
-  final backendApiClient = BackendApiClient();
+  final cache = await HiveCache.open();
+  final backendApiClient = BackendApiClient(cache: cache);
   final settingsRepository = RealSettingsRepository(smsService: smsService);
   final gatewayRepository = RealGatewayRepository(
     smsService: smsService,
@@ -104,6 +107,7 @@ Future<void> main() async {
       webhookService: webhookService,
       backendSyncService: backendSyncService,
       sseClientService: sseClientService,
+      cache: cache,
     ),
   );
 }
@@ -119,6 +123,7 @@ class SmsGatewayApp extends StatelessWidget {
     required this.webhookService,
     required this.backendSyncService,
     required this.sseClientService,
+    this.cache,
   });
 
   final SmsService smsService;
@@ -129,6 +134,7 @@ class SmsGatewayApp extends StatelessWidget {
   final WebhookForwarderService webhookService;
   final BackendSyncService backendSyncService;
   final SseClientService sseClientService;
+  final HiveCache? cache;
 
   @override
   Widget build(BuildContext context) {
@@ -196,7 +202,7 @@ class SmsGatewayApp extends StatelessWidget {
                       sseClientService.connect();
                     }
                   },
-                  child: const MainScaffold(),
+                  child: EnrollmentGate(cache: cache, child: const MainScaffold()),
                 ),
               ),
             );

@@ -38,8 +38,32 @@ func (h *DeviceHandler) RegisterAdminRoutes(r chi.Router) {
 
 // RegisterDeviceRoutes: phones, authenticated by their device token.
 func (h *DeviceHandler) RegisterDeviceRoutes(r chi.Router) {
+	r.Get("/devices/verify", h.Verify)
 	r.Post("/devices/heartbeat", h.Heartbeat)
 	r.Post("/devices/offline", h.Offline)
+}
+
+// Verify confirms the calling phone holds a valid device token. DeviceAuth has
+// already rejected missing, unknown and revoked tokens with 401, so reaching
+// here means the device is tokenized.
+func (h *DeviceHandler) Verify(w http.ResponseWriter, r *http.Request) {
+	id, _ := httputils.DeviceID(r.Context())
+	dev, err := h.service.GetByID(r.Context(), id)
+	if err != nil {
+		if errors.Is(err, domain.ErrDeviceNotFound) {
+			response.NotFound(w, err.Error())
+			return
+		}
+		response.InternalError(w, err.Error())
+		return
+	}
+	response.OK(w, "device token is valid", map[string]any{
+		"tokenized":   true,
+		"device_id":   dev.ID,
+		"name":        dev.Name,
+		"status":      dev.Status,
+		"enrolled_at": dev.EnrolledAt,
+	})
 }
 
 // RegisterSharedRoutes: admin key or device token (a device may only register itself).

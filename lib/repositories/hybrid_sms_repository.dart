@@ -315,6 +315,7 @@ class HybridSmsRepository implements SmsRepository {
             client.resolveApiUrl(endpoint, '/sms?per_page=50'),
             apiKey: settings.outgoingKey,
             authMethod: settings.outgoingAuthMethod,
+            cacheFor: const Duration(seconds: 3),
           )
           .timeout(const Duration(milliseconds: 1500));
 

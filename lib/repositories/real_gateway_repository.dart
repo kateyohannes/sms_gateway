@@ -190,6 +190,7 @@ class RealGatewayRepository implements GatewayRepository {
         uri,
         apiKey: settings.outgoingKey,
         authMethod: settings.outgoingAuthMethod,
+        cacheFor: const Duration(seconds: 5),
       );
       if (res.isSuccess && res.json != null) {
         final data = res.json!['data'];
@@ -286,6 +287,7 @@ class RealGatewayRepository implements GatewayRepository {
         uri,
         apiKey: settings.outgoingKey,
         authMethod: settings.outgoingAuthMethod,
+        cacheFor: const Duration(seconds: 5),
       );
       if (!res.isSuccess || res.json == null) return;
 
@@ -364,6 +366,7 @@ class RealGatewayRepository implements GatewayRepository {
         uri,
         apiKey: settings.outgoingKey,
         authMethod: settings.outgoingAuthMethod,
+        cacheFor: const Duration(seconds: 5),
       );
       if (!res.isSuccess || res.json == null) return;
 
@@ -556,6 +559,7 @@ Available commands:
         uri,
         apiKey: settings.outgoingKey,
         authMethod: settings.outgoingAuthMethod,
+        cacheFor: const Duration(seconds: 5),
       );
       if (res.isSuccess) {
         return 'BACKEND OK (${uri.host}:${uri.port}) -> ${res.body}';

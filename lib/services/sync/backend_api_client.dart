@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'package:crypto/crypto.dart';
 import 'package:sms_mobile_gateway/models/system_settings.dart';
+import 'package:sms_mobile_gateway/services/cache/hive_cache.dart';
 
 class BackendResponse {
   const BackendResponse({
@@ -10,12 +11,16 @@ class BackendResponse {
     required this.body,
     this.json,
     this.error,
+    this.fromCache = false,
   });
 
   final int statusCode;
   final String body;
   final Map<String, dynamic>? json;
   final String? error;
+
+  /// True when served from the Hive cache instead of the network.
+  final bool fromCache;
 
   bool get isSuccess => statusCode >= 200 && statusCode < 300;
 }
@@ -25,11 +30,15 @@ class BackendApiClient {
   BackendApiClient({
     HttpClient? httpClient,
     Duration timeout = const Duration(seconds: 10),
+    this.cache,
   })  : _httpClient = httpClient ?? (HttpClient()..connectionTimeout = timeout),
         _timeout = timeout;
 
   final HttpClient _httpClient;
   final Duration _timeout;
+
+  /// Optional disk cache for GET responses (see [getJson]'s `cacheFor`).
+  final HiveCache? cache;
 
   /// Resolves a backend API endpoint under `/v1` from the user-configured [rawUrl].
   Uri resolveApiUrl(String rawUrl, String subpath) {
@@ -191,7 +200,50 @@ class BackendApiClient {
     }
   }
 
+  /// GETs [uri]. With [cacheFor] and a [cache], a response younger than
+  /// [cacheFor] is served from Hive without a network call, fresh 2xx responses
+  /// are stored, and when the backend is unreachable the last stored copy is
+  /// returned. Auth errors (401/403) are never masked by the cache.
   Future<BackendResponse> getJson(
+    Uri uri, {
+    required String apiKey,
+    required String authMethod,
+    Duration? cacheFor,
+  }) async {
+    final store = cacheFor == null ? null : cache;
+    final key = uri.toString();
+    if (store != null) {
+      final hit = store.read(key);
+      if (hit != null && DateTime.now().difference(hit.storedAt) < cacheFor!) {
+        return _fromCache(hit.body);
+      }
+    }
+    final res = await _fetchJson(uri, apiKey: apiKey, authMethod: authMethod);
+    if (store != null) {
+      if (res.isSuccess) {
+        await store.write(key, res.body);
+      } else if (res.statusCode == 0) {
+        final stale = store.read(key);
+        if (stale != null) return _fromCache(stale.body);
+      }
+    }
+    return res;
+  }
+
+  BackendResponse _fromCache(String body) =>
+      BackendResponse(statusCode: 200, body: body, json: _decodeMap(body), fromCache: true);
+
+  static Map<String, dynamic>? _decodeMap(String body) {
+    if (body.trim().isEmpty) return null;
+    try {
+      final raw = jsonDecode(body);
+      return raw is Map<String, dynamic> ? raw : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<BackendResponse> _fetchJson(
     Uri uri, {
     required String apiKey,
     required String authMethod,
