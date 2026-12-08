@@ -76,7 +76,7 @@ class SseClientService {
     }
 
     final changed = prev.apiEndpoint != next.apiEndpoint ||
-        prev.apiKey != next.apiKey ||
+        prev.outgoingKey != next.outgoingKey ||
         prev.authMethod != next.authMethod ||
         prev.gatewayEnabled != next.gatewayEnabled;
     if (changed) {
@@ -108,8 +108,8 @@ class SseClientService {
       request.headers.set('Cache-Control', 'no-cache');
       _apiClient.applyAuthHeaders(
         request.headers,
-        apiKey: settings.apiKey,
-        authMethod: settings.authMethod,
+        apiKey: settings.outgoingKey,
+        authMethod: settings.outgoingAuthMethod,
       );
 
       final response = await request.close();

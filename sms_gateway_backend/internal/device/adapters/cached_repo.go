@@ -2,6 +2,8 @@ package adapters
 
 import (
 	"context"
+	"crypto/subtle"
+	"time"
 
 	"sms_gateway_backend/internal/device/domain"
 	"sms_gateway_backend/platform/cache"
@@ -100,4 +102,27 @@ func (r *CachedDeviceRepository) MarkOfflineInactive(ctx context.Context, timeou
 		r.c.Delete(allKey)
 	}
 	return list, err
+}
+
+func (r *CachedDeviceRepository) SetToken(ctx context.Context, id, tokenHash string, at time.Time) error {
+	defer r.c.Delete(allKey)
+	return r.inner.SetToken(ctx, id, tokenHash, at)
+}
+
+// GetByTokenHash authenticates device requests on every call, so it is served from
+// the cached device list (a revoke clears the cache immediately).
+func (r *CachedDeviceRepository) GetByTokenHash(ctx context.Context, tokenHash string) (*domain.Device, error) {
+	if tokenHash == "" {
+		return nil, domain.ErrInvalidDeviceToken
+	}
+	list, err := r.all(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, d := range list {
+		if d.TokenHash != "" && subtle.ConstantTimeCompare([]byte(d.TokenHash), []byte(tokenHash)) == 1 {
+			return d, nil
+		}
+	}
+	return nil, domain.ErrInvalidDeviceToken
 }

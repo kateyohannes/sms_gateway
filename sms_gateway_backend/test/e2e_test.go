@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -35,10 +36,13 @@ func TestEndToEndSendDeliverCallback(t *testing.T) {
 		return resp
 	}
 
-	// Fake phone: accepts the dispatch only with the right key.
+	// Fake phone: accepts the dispatch only with its own gateway secret (from enrollment),
+	// never with the shared key.
 	dispatched := make(chan map[string]any, 1)
+	var gatewaySecret atomic.Value
+	gatewaySecret.Store("")
 	phone := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		if req.Header.Get("X-API-Key") != key {
+		if got := req.Header.Get("Authorization"); got == "" || got != "Bearer "+gatewaySecret.Load().(string) || got == "Bearer "+key {
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
@@ -63,9 +67,8 @@ func TestEndToEndSendDeliverCallback(t *testing.T) {
 
 	host, portStr, _ := net.SplitHostPort(phone.Listener.Addr().String())
 	port, _ := strconv.Atoi(portStr)
-	if resp := post("/v1/devices/register", map[string]any{"id": "dev_e2e", "ip_address": host, "port": port}); resp.StatusCode >= 300 {
-		t.Fatalf("register: HTTP %d", resp.StatusCode)
-	}
+	devToken, secret := enrollDevice(t, r, "dev_e2e", host, port)
+	gatewaySecret.Store(secret)
 
 	resp := post("/v1/sms", map[string]any{"to": "+15550001111", "message": "e2e hello", "callback_url": receiver.URL + "/hook"})
 	if resp.StatusCode != http.StatusCreated {
@@ -87,8 +90,8 @@ func TestEndToEndSendDeliverCallback(t *testing.T) {
 		t.Fatalf("dispatch had no message_id: %v", got)
 	}
 
-	if resp := post("/v1/webhooks/mobile/status", map[string]any{"event": "sms.status_update", "id": id, "recipient": "+15550001111", "status": "DELIVERED"}); resp.StatusCode != http.StatusOK {
-		t.Fatalf("status webhook: HTTP %d", resp.StatusCode)
+	if code, res := apiCallAs(t, r, devToken, http.MethodPost, "/v1/webhooks/mobile/status", map[string]any{"event": "sms.status_update", "id": id, "recipient": "+15550001111", "status": "DELIVERED"}); code != http.StatusOK {
+		t.Fatalf("status webhook: HTTP %d %v", code, res)
 	}
 
 	select {

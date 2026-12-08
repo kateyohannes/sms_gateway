@@ -23,12 +23,21 @@ func NewSmsHandler(service *application.SmsService) *SmsHandler {
 	return &SmsHandler{service: service}
 }
 
-func (h *SmsHandler) RegisterRoutes(r chi.Router) {
+// RegisterAdminRoutes: dashboard / integrations (shared API key).
+func (h *SmsHandler) RegisterAdminRoutes(r chi.Router) {
 	r.Post("/sms", h.SendSms)
 	r.Post("/sms/batch", h.SendBatch)
+	r.Post("/sms/{id}/retry", h.RetrySms)
+}
+
+// RegisterReadRoutes: admin or device token (the phone app shows message history).
+func (h *SmsHandler) RegisterReadRoutes(r chi.Router) {
 	r.Get("/sms", h.ListSms)
 	r.Get("/sms/{id}", h.GetSmsByID)
-	r.Post("/sms/{id}/retry", h.RetrySms)
+}
+
+// RegisterDeviceRoutes: phones (device token); a phone may only pull its own queue.
+func (h *SmsHandler) RegisterDeviceRoutes(r chi.Router) {
 	r.Post("/devices/{id}/pull", h.PullQueuedForDevice)
 }
 
@@ -142,6 +151,10 @@ func (h *SmsHandler) PullQueuedForDevice(w http.ResponseWriter, r *http.Request)
 	deviceID := chi.URLParam(r, "id")
 	if deviceID == "" {
 		response.BadRequest(w, "device id is required")
+		return
+	}
+	if self, ok := httputils.DeviceID(r.Context()); ok && self != deviceID {
+		response.Forbidden(w, "a device token can only pull its own queue ("+self+")")
 		return
 	}
 

@@ -57,7 +57,7 @@ func TestQueuedMessageIsDispatchedByWorkerWhenDeviceAppears(t *testing.T) {
 	id := res["data"].(map[string]any)["id"].(string)
 
 	host, port, hits := fakePhone(t)
-	apiCall(t, r, http.MethodPost, "/v1/devices/register", map[string]any{"id": "dev_worker", "ip_address": host, "port": port})
+	enrollDevice(t, r, "dev_worker", host, port)
 
 	eventually(t, 15*time.Second, "worker to dispatch the queued message", func() bool {
 		m, err := app.SmsService().GetByID(t.Context(), id)
@@ -77,7 +77,7 @@ func TestBatchIsDrainedByWorkers(t *testing.T) {
 	app := newTestApp(t, t.TempDir(), nil)
 	r := app.Router()
 	host, port, hits := fakePhone(t)
-	apiCall(t, r, http.MethodPost, "/v1/devices/register", map[string]any{"id": "dev_batch", "ip_address": host, "port": port})
+	enrollDevice(t, r, "dev_batch", host, port)
 
 	msgs := []map[string]any{}
 	for i := 0; i < 20; i++ {
@@ -142,8 +142,9 @@ func TestQueueManagementAPI(t *testing.T) {
 func TestDataSurvivesRestart(t *testing.T) {
 	dir := t.TempDir()
 	first := newTestApp(t, dir, nil)
-	apiCall(t, first.Router(), http.MethodPost, "/v1/webhooks/mobile/outbound", map[string]any{"id": "sms_keep", "to": "+251911000002", "message": "persist me", "status": "DELIVERED"})
-	apiCall(t, first.Router(), http.MethodPost, "/v1/webhooks/mobile/incoming", map[string]any{"id": "in_keep", "sender": "+251911000002", "body": "reply", "timestamp": time.Now().UnixMilli()})
+	tok, _ := enrollDevice(t, first.Router(), "dev_keep", "127.0.0.1", 1)
+	apiCallAs(t, first.Router(), tok, http.MethodPost, "/v1/webhooks/mobile/outbound", map[string]any{"id": "sms_keep", "to": "+251911000002", "message": "persist me", "status": "DELIVERED"})
+	apiCallAs(t, first.Router(), tok, http.MethodPost, "/v1/webhooks/mobile/incoming", map[string]any{"id": "in_keep", "sender": "+251911000002", "body": "reply", "timestamp": time.Now().UnixMilli()})
 	first.Close()
 
 	second := newTestApp(t, dir, nil)
@@ -198,7 +199,7 @@ func TestRejectedCallbackIsDeadLetteredAndRetryable(t *testing.T) {
 	app := newTestApp(t, t.TempDir(), nil)
 	r := app.Router()
 	host, port, _ := fakePhone(t)
-	apiCall(t, r, http.MethodPost, "/v1/devices/register", map[string]any{"id": "dev_cb", "ip_address": host, "port": port})
+	tok, _ := enrollDevice(t, r, "dev_cb", host, port)
 
 	var hooks atomic.Int32
 	receiver := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -209,7 +210,7 @@ func TestRejectedCallbackIsDeadLetteredAndRetryable(t *testing.T) {
 
 	_, res := apiCall(t, r, http.MethodPost, "/v1/sms", map[string]any{"to": "+251911000077", "message": "cb", "callback_url": receiver.URL + "/hook"})
 	id := res["data"].(map[string]any)["id"].(string)
-	apiCall(t, r, http.MethodPost, "/v1/webhooks/mobile/status", map[string]any{"id": id, "status": "DELIVERED"})
+	apiCallAs(t, r, tok, http.MethodPost, "/v1/webhooks/mobile/status", map[string]any{"id": id, "status": "DELIVERED"})
 
 	var dead []any
 	eventually(t, 10*time.Second, "rejected callback to reach dead letters", func() bool {

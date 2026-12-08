@@ -313,8 +313,8 @@ class HybridSmsRepository implements SmsRepository {
       final smsRes = await client
           .getJson(
             client.resolveApiUrl(endpoint, '/sms?per_page=50'),
-            apiKey: settings.apiKey,
-            authMethod: settings.authMethod,
+            apiKey: settings.outgoingKey,
+            authMethod: settings.outgoingAuthMethod,
           )
           .timeout(const Duration(milliseconds: 1500));
 

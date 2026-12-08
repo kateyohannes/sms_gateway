@@ -61,6 +61,7 @@ type App struct {
 	server         *http.Server
 	smsService     *smsApp.SmsService
 	deviceService  *deviceApp.DeviceService
+	enrollment     *deviceApp.EnrollmentService
 	webhookService *webhookApp.WebhookService
 	startedAt      time.Time
 	stopBg         context.CancelFunc
@@ -98,6 +99,11 @@ func New(cfg config.Config, log zerolog.Logger) (a *App, err error) {
 
 	// 3. Services
 	a.deviceService = deviceApp.NewDeviceService(deviceRepo, bus)
+	gatewayKey, err := deviceAdapters.ServerSecret(ctx, a.db, "gateway_secret_key", 32)
+	if err != nil {
+		return nil, fmt.Errorf("gateway secret key: %w", err)
+	}
+	a.enrollment = deviceApp.NewEnrollmentService(deviceRepo, deviceAdapters.NewSQLiteEnrollmentRepository(a.db), a.deviceService, bus, gatewayKey, cfg.APIKey)
 	a.smsService = smsApp.NewSmsService(smsRepo, a.deviceService, gatewayClient, bus)
 	a.smsService.SetMaxRetries(cfg.MaxRetries)
 	a.smsService.SetCallbackAllowedHosts(cfg.CallbackAllowedHosts)
@@ -129,6 +135,7 @@ func New(cfg config.Config, log zerolog.Logger) (a *App, err error) {
 		Handler:     a.webhookService.HandleCallbackJob,
 	})
 	a.smsService.SetJobs(a.queue)
+	a.smsService.SetGatewaySecrets(a.enrollment.SecretForDevice)
 	a.webhookService.SetJobs(a.queue)
 
 	// 5. One-time import of the legacy JSON snapshot
@@ -152,7 +159,14 @@ func New(cfg config.Config, log zerolog.Logger) (a *App, err error) {
 }
 
 func (a *App) routes(analytics *analyticsApp.Service, system func(*http.Request) any) *chi.Mux {
-	deviceHandler := deviceDelivery.NewDeviceHandler(a.deviceService)
+	deviceHandler := deviceDelivery.NewDeviceHandler(a.deviceService, a.enrollment)
+	deviceAuth := func(ctx context.Context, token string) (string, error) {
+		d, err := a.enrollment.Authenticate(ctx, token)
+		if err != nil {
+			return "", err
+		}
+		return d.ID, nil
+	}
 	smsHandler := smsDelivery.NewSmsHandler(a.smsService)
 	webhookHandler := webhookDelivery.NewWebhookHandler(a.webhookService)
 	eventsHandler := eventsDelivery.NewEventsHandler(a.hub, eventbus.NewNATS(a.nats.Conn, a.log))
@@ -178,25 +192,46 @@ func (a *App) routes(analytics *analyticsApp.Service, system func(*http.Request)
 		})
 	})
 
-	// Exact /v1 webhook ping (supports testing base URL http://host:port/v1 directly)
-	r.With(httputils.APIKeyAuth(a.cfg.APIKey), middleware.Timeout(30*time.Second)).Post("/v1", webhookHandler.Ping)
-
 	r.Route("/v1", func(v1 chi.Router) {
-		v1.Use(httputils.APIKeyAuth(a.cfg.APIKey))
-		// Long-lived SSE stream without the 30s request timeout
-		v1.Get("/events/stream", eventsHandler.StreamEvents)
+		// Long-lived SSE stream (no 30s timeout): the dashboard and phones both listen.
+		v1.With(httputils.AdminOrDeviceAuth(a.cfg.APIKey, deviceAuth)).Get("/events/stream", eventsHandler.StreamEvents)
+
 		v1.Group(func(api chi.Router) {
 			api.Use(middleware.Timeout(30 * time.Second))
 			// shortcut: global concurrency cap, not per-client rate limiting; add httprate if exposed publicly
 			api.Use(middleware.ThrottleBacklog(50, 200, 10*time.Second))
-			deviceHandler.RegisterRoutes(api)
-			smsHandler.RegisterRoutes(api)
-			webhookHandler.RegisterRoutes(api)
-			metricsHandler.RegisterRoutes(api)
-			analyticsHandler.RegisterRoutes(api)
-			queueHandler.RegisterRoutes(api)
-			api.Get("/activities", eventsHandler.ListRecentActivities)
-			api.Post("/events/broadcast", eventsHandler.BroadcastCustomEvent)
+
+			// Public: the one-time enrollment code is the credential (rate-limited per IP).
+			deviceHandler.RegisterPublicRoutes(api)
+
+			// Phones: device token only — the shared API key is not accepted here.
+			api.Group(func(dev chi.Router) {
+				dev.Use(httputils.DeviceAuth(deviceAuth))
+				deviceHandler.RegisterDeviceRoutes(dev)
+				smsHandler.RegisterDeviceRoutes(dev)
+				webhookHandler.RegisterDeviceRoutes(dev)
+			})
+
+			// Either: an admin may register a device by hand (a phone may update only itself),
+			// and the phone app reads metrics, activity and message history for its own screens.
+			api.Group(func(both chi.Router) {
+				both.Use(httputils.AdminOrDeviceAuth(a.cfg.APIKey, deviceAuth))
+				deviceHandler.RegisterSharedRoutes(both)
+				smsHandler.RegisterReadRoutes(both)
+				metricsHandler.RegisterRoutes(both)
+				both.Get("/activities", eventsHandler.ListRecentActivities)
+			})
+
+			// Dashboard / integrations: shared API key.
+			api.Group(func(adm chi.Router) {
+				adm.Use(httputils.APIKeyAuth(a.cfg.APIKey))
+				deviceHandler.RegisterAdminRoutes(adm)
+				smsHandler.RegisterAdminRoutes(adm)
+				webhookHandler.RegisterAdminRoutes(adm)
+				analyticsHandler.RegisterRoutes(adm)
+				queueHandler.RegisterRoutes(adm)
+				adm.Post("/events/broadcast", eventsHandler.BroadcastCustomEvent)
+			})
 		})
 	})
 	return r
@@ -266,11 +301,12 @@ func (a *App) Close() {
 }
 
 // Accessors used by tests and tooling.
-func (a *App) Router() *chi.Mux                        { return a.router }
-func (a *App) SmsService() *smsApp.SmsService          { return a.smsService }
-func (a *App) DeviceService() *deviceApp.DeviceService { return a.deviceService }
-func (a *App) Hub() *sse.Hub                           { return a.hub }
-func (a *App) Queue() *queue.Manager                   { return a.queue }
+func (a *App) Router() *chi.Mux                         { return a.router }
+func (a *App) SmsService() *smsApp.SmsService           { return a.smsService }
+func (a *App) DeviceService() *deviceApp.DeviceService  { return a.deviceService }
+func (a *App) Enrollment() *deviceApp.EnrollmentService { return a.enrollment }
+func (a *App) Hub() *sse.Hub                            { return a.hub }
+func (a *App) Queue() *queue.Manager                    { return a.queue }
 
 func (a *App) systemStatus(ctx context.Context, deviceCache, analyticsCache cache.Stats) map[string]any {
 	out := map[string]any{

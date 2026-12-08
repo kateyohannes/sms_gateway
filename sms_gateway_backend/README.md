@@ -57,7 +57,12 @@ If `DATA_FILE` (default `data/state.json`) exists on start, it is imported into 
 | Method | Path | Description |
 |---|---|---|
 | `GET` | `/healthz` | Health check probe |
-| `POST` | `/v1/devices/register` | Register mobile gateway device |
+| `POST` | `/v1/devices/enrollments` | Create a one-time enrollment code (admin) |
+| `GET` | `/v1/devices/enrollments` | List enrollment codes and their status (admin) |
+| `DELETE` | `/v1/devices/enrollments/{id}` | Revoke an unused code (admin) |
+| `POST` | `/v1/devices/enroll` | Phone redeems a code; returns `device_token` + `gateway_secret` |
+| `POST` | `/v1/devices/{id}/revoke` | Revoke a phone's device token (admin) |
+| `POST` | `/v1/devices/register` | Register / update a device (a device token may only update itself) |
 | `POST` | `/v1/devices/heartbeat` | Gateway node heartbeat & battery status |
 | `GET` | `/v1/devices` | List registered gateway devices |
 | `GET` | `/v1/devices/{id}` | Get gateway device details |
@@ -89,14 +94,32 @@ If `DATA_FILE` (default `data/state.json`) exists on start, it is imported into 
 
 ## Authentication
 
-All `/v1/*` routes require the configured API key provided via header:
-```http
-X-API-Key: <API_KEY>
-```
-or
-```http
-Authorization: Bearer <API_KEY>
-```
+There are two kinds of caller, and each has its own credential:
+
+| Caller | Credential | Endpoints |
+|---|---|---|
+| Dashboard / integrations (admin) | Shared `API_KEY`: `X-API-Key: <key>`, `Authorization: Bearer <key>` or Basic auth | Everything except the device endpoints below |
+| Phone (device) | Its own **device token**: `Authorization: Bearer gwd_…` | `POST /v1`, `/v1/webhooks/test`, `/v1/webhooks/mobile/*`, `/v1/devices/heartbeat`, `/v1/devices/offline`, `/v1/devices/{own id}/pull` |
+| Either | API key or device token | `GET /v1/events/stream`, `GET /v1/metrics`, `GET /v1/activities`, `GET /v1/sms[/{id}]` (read-only views the phone app shows); `POST /v1/devices/register` (a device may only register itself) |
+| Anyone with a code | One-time enrollment code | `POST /v1/devices/enroll` |
+
+Device endpoints **do not accept the shared API key**. A leaked key therefore can't impersonate a phone, and each phone can be revoked on its own. A device token can only act as its own device; any other device ID gets 403.
+
+### Enrolling a phone
+
+In the dashboard, open **Devices → Add device**. In the phone app, open **Settings → Device enrollment** and enter the backend URL and the code. Under the hood:
+
+1. **Create a code (admin):** `POST /v1/devices/enrollments {"name": "Shop phone", "ttl_minutes": 30}` returns a one-time code such as `K7QM-2XRD-9PWA`, which is shown only once. It also returns `suggested_urls`, the LAN addresses the phone can use to reach this server. Only a SHA-256 of the code is stored.
+2. **Enroll the phone:** the phone calls `POST /v1/devices/enroll {"code": "...", "id": "...", "ip_address": "...", "port": 8080, "sim_slots": [...]}`. Codes are case-insensitive, dashes are optional, and O/I/L are read as 0/1. A code works once, until it expires (1 minute to 7 days) or is revoked. After 10 wrong codes from one IP, that IP is blocked for 15 minutes.
+3. **Store the credentials:** the response has two, each shown once.
+   - `device_token` (`gwd_…`): the phone sends it on every request. Only its SHA-256 is stored.
+   - `gateway_secret` (`gws_…`): the backend presents it as `Authorization: Bearer …` when it pushes an SMS to the phone. It's derived as HMAC(server key, device ID), so it's never stored. The server key is generated once and kept in SQLite.
+4. **Manage access (admin):**
+   - `GET /v1/devices/enrollments` lists codes with status `PENDING`, `USED`, `EXPIRED` or `REVOKED`. Codes are never listed.
+   - `DELETE /v1/devices/enrollments/{id}` revokes an unused code.
+   - `POST /v1/devices/{id}/revoke` invalidates a phone's token and marks it offline; the phone must enroll again.
+
+Events: `enrollment.created`, `device.enrolled`, `device.revoked`.
 
 ---
 

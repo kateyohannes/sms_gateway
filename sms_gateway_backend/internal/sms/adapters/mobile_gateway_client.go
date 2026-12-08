@@ -61,7 +61,9 @@ func NewMobileGatewayClient(apiKey string, timeout time.Duration) *MobileGateway
 	}
 }
 
-func (c *MobileGatewayClient) DispatchToDevice(ctx context.Context, baseURL string, req GatewaySendRequest) (*GatewaySendResponse, error) {
+// DispatchToDevice POSTs req to the phone at baseURL. secret is the credential the
+// phone expects (its gateway secret); empty falls back to the shared API key.
+func (c *MobileGatewayClient) DispatchToDevice(ctx context.Context, baseURL, secret string, req GatewaySendRequest) (*GatewaySendResponse, error) {
 	if baseURL == "" {
 		return nil, errors.New("empty gateway base url")
 	}
@@ -78,9 +80,12 @@ func (c *MobileGatewayClient) DispatchToDevice(ctx context.Context, baseURL stri
 	}
 
 	httpReq.Header.Set("Content-Type", "application/json; charset=utf-8")
-	if c.apiKey != "" {
-		httpReq.Header.Set("X-API-Key", c.apiKey)
-		httpReq.Header.Set("Authorization", "Bearer "+c.apiKey)
+	if secret == "" {
+		secret = c.apiKey
+	}
+	if secret != "" {
+		httpReq.Header.Set("X-API-Key", secret)
+		httpReq.Header.Set("Authorization", "Bearer "+secret)
 	}
 
 	resp, err := c.httpClient.Do(httpReq)

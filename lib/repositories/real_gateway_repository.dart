@@ -188,8 +188,8 @@ class RealGatewayRepository implements GatewayRepository {
       final uri = _apiClient.resolveApiUrl(endpoint, '/metrics');
       final res = await _apiClient.getJson(
         uri,
-        apiKey: settings.apiKey,
-        authMethod: settings.authMethod,
+        apiKey: settings.outgoingKey,
+        authMethod: settings.outgoingAuthMethod,
       );
       if (res.isSuccess && res.json != null) {
         final data = res.json!['data'];
@@ -284,8 +284,8 @@ class RealGatewayRepository implements GatewayRepository {
       final uri = _apiClient.resolveApiUrl(endpoint, '/activities?limit=30');
       final res = await _apiClient.getJson(
         uri,
-        apiKey: settings.apiKey,
-        authMethod: settings.authMethod,
+        apiKey: settings.outgoingKey,
+        authMethod: settings.outgoingAuthMethod,
       );
       if (!res.isSuccess || res.json == null) return;
 
@@ -362,8 +362,8 @@ class RealGatewayRepository implements GatewayRepository {
       final uri = _apiClient.resolveApiUrl(endpoint, '/sms?per_page=20');
       final res = await _apiClient.getJson(
         uri,
-        apiKey: settings.apiKey,
-        authMethod: settings.authMethod,
+        apiKey: settings.outgoingKey,
+        authMethod: settings.outgoingAuthMethod,
       );
       if (!res.isSuccess || res.json == null) return;
 
@@ -554,8 +554,8 @@ Available commands:
       final uri = _apiClient.resolveApiUrl(settings.apiEndpoint, '/metrics');
       final res = await _apiClient.getJson(
         uri,
-        apiKey: settings.apiKey,
-        authMethod: settings.authMethod,
+        apiKey: settings.outgoingKey,
+        authMethod: settings.outgoingAuthMethod,
       );
       if (res.isSuccess) {
         return 'BACKEND OK (${uri.host}:${uri.port}) -> ${res.body}';

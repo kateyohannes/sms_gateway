@@ -22,12 +22,17 @@ func NewWebhookHandler(service *application.WebhookService) *WebhookHandler {
 	return &WebhookHandler{service: service}
 }
 
-func (h *WebhookHandler) RegisterRoutes(r chi.Router) {
-	r.Post("/", h.Ping)
+// RegisterDeviceRoutes: reports from phones (device token).
+func (h *WebhookHandler) RegisterDeviceRoutes(r chi.Router) {
+	r.Post("/", h.Ping) // POST /v1: a phone testing its configured base URL
 	r.Post("/webhooks/test", h.Ping)
 	r.Post("/webhooks/mobile/status", h.StatusUpdate)
 	r.Post("/webhooks/mobile/incoming", h.IncomingSms)
 	r.Post("/webhooks/mobile/outbound", h.OutboundSms)
+}
+
+// RegisterAdminRoutes: reads for the dashboard (shared API key).
+func (h *WebhookHandler) RegisterAdminRoutes(r chi.Router) {
 	r.Get("/inbound", h.ListInbound)
 }
 
@@ -55,7 +60,10 @@ func (h *WebhookHandler) IncomingSms(w http.ResponseWriter, r *http.Request) {
 		response.BadRequest(w, "invalid payload: "+err.Error())
 		return
 	}
-	if in.DeviceID == "" {
+	// The authenticated device is authoritative; the header is only a fallback.
+	if self, ok := httputils.DeviceID(r.Context()); ok {
+		in.DeviceID = self
+	} else if in.DeviceID == "" {
 		in.DeviceID = strings.TrimSpace(r.Header.Get("X-Device-ID"))
 	}
 

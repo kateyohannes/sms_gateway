@@ -11,6 +11,7 @@ import 'package:sms_mobile_gateway/models/sms_permission_status.dart';
 import 'package:sms_mobile_gateway/repositories/gateway_repository.dart';
 import 'package:sms_mobile_gateway/repositories/sms_repository.dart';
 import 'package:sms_mobile_gateway/screens/hardware/hardware_status_screen.dart';
+import 'package:sms_mobile_gateway/screens/settings/device_enrollment_card.dart';
 import 'package:sms_mobile_gateway/screens/webhook/webhook_tester_screen.dart';
 import 'package:sms_mobile_gateway/services/server/http_gateway_server.dart';
 import 'package:sms_mobile_gateway/services/sync/backend_sync_service.dart';
@@ -200,6 +201,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     ),
                   ],
                 ),
+              ),
+              const SizedBox(height: 14),
+
+              // Card: Device enrollment (one-time code from the dashboard)
+              DeviceEnrollmentCard(
+                settings: settings,
+                onEnrolled: (url) => _endpointController.text = url,
               ),
               const SizedBox(height: 14),
 

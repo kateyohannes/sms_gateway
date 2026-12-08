@@ -60,6 +60,7 @@ type SmsService struct {
 	gatewayClient *adapters.MobileGatewayClient
 	events        eventbus.Publisher
 	jobs          Enqueuer
+	secrets       func(ctx context.Context, deviceID string) string
 	log           zerolog.Logger
 	maxRetries    int
 	seq           atomic.Uint64
@@ -80,6 +81,11 @@ func NewSmsService(
 		log:           zerolog.Nop(),
 		maxRetries:    3,
 	}
+}
+
+// SetGatewaySecrets sets how to find the credential each phone expects on dispatch.
+func (s *SmsService) SetGatewaySecrets(f func(ctx context.Context, deviceID string) string) {
+	s.secrets = f
 }
 
 // SetJobs wires the background job queue. Without it, QUEUED messages wait for device pull.
@@ -185,7 +191,11 @@ func (s *SmsService) Send(ctx context.Context, in SendSmsInput) (*domain.SmsMess
 func (s *SmsService) attempt(ctx context.Context, msg *domain.SmsMessage, device *deviceDomain.Device) error {
 	msg.DeviceID = device.ID
 	start := time.Now()
-	resp, dispatchErr := s.gatewayClient.DispatchToDevice(ctx, device.GetBaseURL(), adapters.GatewaySendRequest{
+	secret := ""
+	if s.secrets != nil {
+		secret = s.secrets(ctx, device.ID)
+	}
+	resp, dispatchErr := s.gatewayClient.DispatchToDevice(ctx, device.GetBaseURL(), secret, adapters.GatewaySendRequest{
 		MessageID: msg.ID,
 		To:        msg.Recipient,
 		Message:   msg.Body,

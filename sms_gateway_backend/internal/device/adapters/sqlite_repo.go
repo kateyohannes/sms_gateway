@@ -20,16 +20,25 @@ func NewSQLiteDeviceRepository(conn *sql.DB) *SQLiteDeviceRepository {
 	return &SQLiteDeviceRepository{db: conn}
 }
 
+// deviceColumns are the writable columns used by INSERT; selectColumns adds the
+// enrollment columns, which only SetToken writes.
 const deviceColumns = `id, name, ip_address, port, status, battery_level, signal_strength, sim_slots,
 	active_sim_count, uptime_sec, last_heartbeat, created_at, updated_at`
+
+const selectColumns = deviceColumns + `, token_hash, enrolled_at`
 
 func scanDevice(row interface{ Scan(...any) error }) (*domain.Device, error) {
 	var d domain.Device
 	var status, sims string
-	var hb, created, updated int64
+	var hb, created, updated, enrolled int64
 	if err := row.Scan(&d.ID, &d.Name, &d.IPAddress, &d.Port, &status, &d.BatteryLevel, &d.SignalStrength, &sims,
-		&d.ActiveSimCount, &d.UptimeSec, &hb, &created, &updated); err != nil {
+		&d.ActiveSimCount, &d.UptimeSec, &hb, &created, &updated, &d.TokenHash, &enrolled); err != nil {
 		return nil, err
+	}
+	if d.TokenHash != "" {
+		d.Enrolled = true
+		t := db.FromMillis(enrolled)
+		d.EnrolledAt = &t
 	}
 	d.Status = domain.DeviceStatus(status)
 	_ = json.Unmarshal([]byte(sims), &d.SimSlots)
@@ -74,7 +83,7 @@ func (r *SQLiteDeviceRepository) Upsert(ctx context.Context, d *domain.Device) e
 			status=excluded.status, battery_level=excluded.battery_level, signal_strength=excluded.signal_strength,
 			sim_slots=excluded.sim_slots, active_sim_count=excluded.active_sim_count, uptime_sec=excluded.uptime_sec,
 			last_heartbeat=excluded.last_heartbeat, updated_at=excluded.updated_at
-		RETURNING created_at`,
+		RETURNING created_at`, // token_hash / enrolled_at are untouched: re-registering keeps the device's token
 		d.ID, d.Name, d.IPAddress, d.Port, string(d.Status), d.BatteryLevel, d.SignalStrength, simsJSON(d.SimSlots),
 		d.ActiveSimCount, d.UptimeSec, now.UnixMilli(), db.ToMillis(d.CreatedAt), now.UnixMilli()).Scan(new(int64))
 	if err != nil {
@@ -87,7 +96,7 @@ func (r *SQLiteDeviceRepository) Upsert(ctx context.Context, d *domain.Device) e
 }
 
 func (r *SQLiteDeviceRepository) GetByID(ctx context.Context, id string) (*domain.Device, error) {
-	d, err := scanDevice(r.db.QueryRowContext(ctx, `SELECT `+deviceColumns+` FROM devices WHERE id = ?`, id))
+	d, err := scanDevice(r.db.QueryRowContext(ctx, `SELECT `+selectColumns+` FROM devices WHERE id = ?`, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, domain.ErrDeviceNotFound
 	}
@@ -95,7 +104,7 @@ func (r *SQLiteDeviceRepository) GetByID(ctx context.Context, id string) (*domai
 }
 
 func (r *SQLiteDeviceRepository) ListAll(ctx context.Context) ([]*domain.Device, error) {
-	return r.query(ctx, `SELECT `+deviceColumns+` FROM devices ORDER BY created_at ASC, id ASC`)
+	return r.query(ctx, `SELECT `+selectColumns+` FROM devices ORDER BY created_at ASC, id ASC`)
 }
 
 // GetAvailableDevice returns the preferred device if online, else the most recently seen online device.
@@ -105,7 +114,7 @@ func (r *SQLiteDeviceRepository) GetAvailableDevice(ctx context.Context, preferr
 			return d, nil
 		}
 	}
-	d, err := scanDevice(r.db.QueryRowContext(ctx, `SELECT `+deviceColumns+` FROM devices WHERE status = 'ONLINE'
+	d, err := scanDevice(r.db.QueryRowContext(ctx, `SELECT `+selectColumns+` FROM devices WHERE status = 'ONLINE'
 		ORDER BY last_heartbeat DESC LIMIT 1`))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNoOnlineDevice
@@ -152,7 +161,7 @@ func (r *SQLiteDeviceRepository) UpdateHeartbeat(ctx context.Context, u domain.H
 }
 
 func (r *SQLiteDeviceRepository) MarkOffline(ctx context.Context, id string) (*domain.Device, error) {
-	d, err := scanDevice(r.db.QueryRowContext(ctx, `UPDATE devices SET status='OFFLINE', updated_at=? WHERE id=? RETURNING `+deviceColumns,
+	d, err := scanDevice(r.db.QueryRowContext(ctx, `UPDATE devices SET status='OFFLINE', updated_at=? WHERE id=? RETURNING `+selectColumns,
 		time.Now().UnixMilli(), id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, domain.ErrDeviceNotFound
@@ -164,7 +173,7 @@ func (r *SQLiteDeviceRepository) MarkOfflineInactive(ctx context.Context, timeou
 	now := time.Now()
 	cutoff := now.Add(-time.Duration(timeoutSec) * time.Second).UnixMilli()
 	return r.query(ctx, `UPDATE devices SET status='OFFLINE', updated_at=? WHERE status='ONLINE' AND last_heartbeat < ?
-		RETURNING `+deviceColumns, now.UnixMilli(), cutoff)
+		RETURNING `+selectColumns, now.UnixMilli(), cutoff)
 }
 
 // Import inserts devices that do not exist yet, as OFFLINE until they heartbeat (legacy JSON migration).
@@ -188,4 +197,31 @@ func (r *SQLiteDeviceRepository) Import(ctx context.Context, devices []*domain.D
 		added++
 	}
 	return added, nil
+}
+
+func (r *SQLiteDeviceRepository) SetToken(ctx context.Context, id, tokenHash string, at time.Time) error {
+	enrolled := int64(0)
+	if tokenHash != "" {
+		enrolled = at.UnixMilli()
+	}
+	res, err := r.db.ExecContext(ctx, `UPDATE devices SET token_hash=?, enrolled_at=?, updated_at=? WHERE id=?`,
+		tokenHash, enrolled, at.UnixMilli(), id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return domain.ErrDeviceNotFound
+	}
+	return nil
+}
+
+func (r *SQLiteDeviceRepository) GetByTokenHash(ctx context.Context, tokenHash string) (*domain.Device, error) {
+	if tokenHash == "" {
+		return nil, domain.ErrInvalidDeviceToken
+	}
+	d, err := scanDevice(r.db.QueryRowContext(ctx, `SELECT `+selectColumns+` FROM devices WHERE token_hash = ?`, tokenHash))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, domain.ErrInvalidDeviceToken
+	}
+	return d, err
 }

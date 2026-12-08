@@ -80,9 +80,10 @@ func TestBatchSendQueuesValidAndReportsInvalid(t *testing.T) {
 
 func TestRetryOnlyForFailedOrQueued(t *testing.T) {
 	r, _, _, _ := setupTestServer(t)
+	tok, _ := enrollDevice(t, r, "dev_retry", "127.0.0.1", 1)
 
-	apiCall(t, r, http.MethodPost, "/v1/webhooks/mobile/outbound", map[string]any{"id": "sms_done", "to": "+251911000001", "message": "hi", "status": "DELIVERED"})
-	apiCall(t, r, http.MethodPost, "/v1/webhooks/mobile/outbound", map[string]any{"id": "sms_bad", "to": "+251911000001", "message": "hi", "status": "FAILED"})
+	apiCallAs(t, r, tok, http.MethodPost, "/v1/webhooks/mobile/outbound", map[string]any{"id": "sms_done", "to": "+251911000001", "message": "hi", "status": "DELIVERED"})
+	apiCallAs(t, r, tok, http.MethodPost, "/v1/webhooks/mobile/outbound", map[string]any{"id": "sms_bad", "to": "+251911000001", "message": "hi", "status": "FAILED"})
 
 	if code, res := apiCall(t, r, http.MethodPost, "/v1/sms/sms_done/retry", nil); code != http.StatusConflict {
 		t.Fatalf("retrying a delivered message should be 409, got %d %v", code, res)
@@ -112,12 +113,14 @@ func TestRetryOnlyForFailedOrQueued(t *testing.T) {
 	}
 }
 
-func TestInboundRecordsDeviceFromHeader(t *testing.T) {
+func TestInboundRecordsAuthenticatedDevice(t *testing.T) {
 	r, _, _, _ := setupTestServer(t)
+	tok, _ := enrollDevice(t, r, "dev_pixel", "127.0.0.1", 1)
 
-	apiCall(t, r, http.MethodPost, "/v1/webhooks/mobile/incoming",
+	// The device token decides which device received it; a spoofed header is ignored.
+	apiCallAs(t, r, tok, http.MethodPost, "/v1/webhooks/mobile/incoming",
 		map[string]any{"id": "in_1", "sender": "+251922555812", "body": "hello", "timestamp": time.Now().UnixMilli(), "sim_slot": 2},
-		"X-Device-ID", "dev_pixel")
+		"X-Device-ID", "someone_else")
 	_, res := apiCall(t, r, http.MethodGet, "/v1/inbound", nil)
 	item := res["data"].([]any)[0].(map[string]any)
 	if item["device_id"] != "dev_pixel" || item["sim_slot"].(float64) != 2 {
@@ -127,9 +130,10 @@ func TestInboundRecordsDeviceFromHeader(t *testing.T) {
 
 func TestAnalyticsAndConversationsEndpoints(t *testing.T) {
 	r, _, _, _ := setupTestServer(t)
+	tok, _ := enrollDevice(t, r, "dev_analytics", "127.0.0.1", 1)
 
-	apiCall(t, r, http.MethodPost, "/v1/webhooks/mobile/outbound", map[string]any{"id": "sms_1", "to": "+251911000001", "message": "Your code is 1234", "status": "DELIVERED", "latency_ms": 420})
-	apiCall(t, r, http.MethodPost, "/v1/webhooks/mobile/incoming", map[string]any{"id": "in_1", "sender": "+251911000001", "body": "thanks", "timestamp": time.Now().UnixMilli()})
+	apiCallAs(t, r, tok, http.MethodPost, "/v1/webhooks/mobile/outbound", map[string]any{"id": "sms_1", "to": "+251911000001", "message": "Your code is 1234", "status": "DELIVERED", "latency_ms": 420})
+	apiCallAs(t, r, tok, http.MethodPost, "/v1/webhooks/mobile/incoming", map[string]any{"id": "in_1", "sender": "+251911000001", "body": "thanks", "timestamp": time.Now().UnixMilli()})
 
 	code, res := apiCall(t, r, http.MethodGet, "/v1/analytics/summary?tz_offset=180", nil)
 	if code != http.StatusOK {

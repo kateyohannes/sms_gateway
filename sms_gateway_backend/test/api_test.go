@@ -106,16 +106,10 @@ func TestDeviceRegistrationAndHeartbeat(t *testing.T) {
 			{"slot_index": 2, "carrier_name": "T-Mobile", "is_default": false},
 		},
 	}
-	body, _ := json.Marshal(regPayload)
-
-	req := httptest.NewRequest(http.MethodPost, "/v1/devices/register", bytes.NewReader(body))
-	req.Header.Set("X-API-Key", "test_api_key_123")
-	req.Header.Set("Content-Type", "application/json")
-	w := httptest.NewRecorder()
-	r.ServeHTTP(w, req)
-
-	if w.Code != http.StatusCreated {
-		t.Fatalf("expected status 201, got %d. Body: %s", w.Code, w.Body.String())
+	tok, _ := enrollDevice(t, r, "dev_pixel_9", "192.168.1.100", 8080)
+	// The enrolled phone re-registers itself with its full details (device token).
+	if code, res := apiCallAs(t, r, tok, http.MethodPost, "/v1/devices/register", regPayload); code != http.StatusCreated {
+		t.Fatalf("expected status 201, got %d. Body: %v", code, res)
 	}
 
 	// Send Heartbeat
@@ -128,7 +122,7 @@ func TestDeviceRegistrationAndHeartbeat(t *testing.T) {
 	hbBody, _ := json.Marshal(hbPayload)
 
 	hbReq := httptest.NewRequest(http.MethodPost, "/v1/devices/heartbeat", bytes.NewReader(hbBody))
-	hbReq.Header.Set("X-API-Key", "test_api_key_123")
+	hbReq.Header.Set("Authorization", "Bearer "+tok)
 	hbReq.Header.Set("Content-Type", "application/json")
 	hbW := httptest.NewRecorder()
 	r.ServeHTTP(hbW, hbReq)
@@ -188,6 +182,7 @@ func TestSmsDispatchFlow(t *testing.T) {
 
 func TestWebhookStatusUpdateAndIncomingSms(t *testing.T) {
 	r, smsService, _, _ := setupTestServer(t)
+	tok, _ := enrollDevice(t, r, "dev_webhooks", "127.0.0.1", 1)
 
 	// Seed SMS record
 	smsMsg, err := smsService.Send(t.Context(), smsApp.SendSmsInput{
@@ -211,7 +206,7 @@ func TestWebhookStatusUpdateAndIncomingSms(t *testing.T) {
 	body, _ := json.Marshal(statusPayload)
 
 	req := httptest.NewRequest(http.MethodPost, "/v1/webhooks/mobile/status", bytes.NewReader(body))
-	req.Header.Set("X-API-Key", "test_api_key_123")
+	req.Header.Set("Authorization", "Bearer "+tok)
 	req.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, req)
@@ -241,7 +236,7 @@ func TestWebhookStatusUpdateAndIncomingSms(t *testing.T) {
 	incBody, _ := json.Marshal(incomingPayload)
 
 	incReq := httptest.NewRequest(http.MethodPost, "/v1/webhooks/mobile/incoming", bytes.NewReader(incBody))
-	incReq.Header.Set("X-API-Key", "test_api_key_123")
+	incReq.Header.Set("Authorization", "Bearer "+tok)
 	incReq.Header.Set("Content-Type", "application/json")
 	incW := httptest.NewRecorder()
 	r.ServeHTTP(incW, incReq)
@@ -323,26 +318,26 @@ func TestAuthMethodsAndPingEndpoints(t *testing.T) {
 		t.Fatalf("expected Bearer auth 200, got %d", bearerW.Code)
 	}
 
-	// 2. Basic Auth on POST /v1 (webhook ping on base URL)
+	// 2. Basic Auth with the shared key on an admin endpoint
 	basicCreds := base64.StdEncoding.EncodeToString([]byte("gateway:test_api_key_123"))
-	pingBody := []byte(`{"event":"gateway.ping","message":"probe"}`)
-	basicReq := httptest.NewRequest(http.MethodPost, "/v1", bytes.NewReader(pingBody))
+	basicReq := httptest.NewRequest(http.MethodGet, "/v1/metrics", nil)
 	basicReq.Header.Set("Authorization", "Basic "+basicCreds)
-	basicReq.Header.Set("Content-Type", "application/json")
 	basicW := httptest.NewRecorder()
 	r.ServeHTTP(basicW, basicReq)
 	if basicW.Code != http.StatusOK {
-		t.Fatalf("expected Basic auth POST /v1 200, got %d: %s", basicW.Code, basicW.Body.String())
+		t.Fatalf("expected Basic auth GET /v1/metrics 200, got %d: %s", basicW.Code, basicW.Body.String())
 	}
 
-	// 3. POST /v1/webhooks/test with X-API-Key
-	testReq := httptest.NewRequest(http.MethodPost, "/v1/webhooks/test", bytes.NewReader(pingBody))
-	testReq.Header.Set("X-API-Key", "test_api_key_123")
-	testReq.Header.Set("Content-Type", "application/json")
-	testW := httptest.NewRecorder()
-	r.ServeHTTP(testW, testReq)
-	if testW.Code != http.StatusOK {
-		t.Fatalf("expected POST /v1/webhooks/test 200, got %d", testW.Code)
+	// 3. Ping endpoints are for phones: the shared key is refused, a device token works.
+	ping := map[string]any{"event": "gateway.ping", "message": "probe"}
+	if code, _ := apiCall(t, r, http.MethodPost, "/v1", ping); code != http.StatusUnauthorized {
+		t.Fatalf("shared key on POST /v1 should be 401, got %d", code)
+	}
+	tok, _ := enrollDevice(t, r, "dev_ping", "127.0.0.1", 1)
+	for _, path := range []string{"/v1", "/v1/webhooks/test"} {
+		if code, res := apiCallAs(t, r, tok, http.MethodPost, path, ping); code != http.StatusOK {
+			t.Fatalf("device POST %s: %d %v", path, code, res)
+		}
 	}
 }
 
@@ -355,13 +350,12 @@ func TestHeartbeatNotFoundAndOfflineAndPullFlow(t *testing.T) {
 		"device_id":     "missing_dev",
 		"battery_level": 80,
 	})
-	hbReq := httptest.NewRequest(http.MethodPost, "/v1/devices/heartbeat", bytes.NewReader(hbPayload))
-	hbReq.Header.Set("X-API-Key", "test_api_key_123")
-	hbReq.Header.Set("Content-Type", "application/json")
-	hbW := httptest.NewRecorder()
-	r.ServeHTTP(hbW, hbReq)
-	if hbW.Code != http.StatusNotFound {
-		t.Fatalf("expected 404 for unknown device heartbeat, got %d", hbW.Code)
+	// A phone without a valid device token is told to (re-)enroll.
+	if code, _ := apiCallAs(t, r, "gwd_not_a_real_token", http.MethodPost, "/v1/devices/heartbeat", json.RawMessage(hbPayload)); code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for unknown device token, got %d", code)
+	}
+	if code, _ := apiCall(t, r, http.MethodPost, "/v1/devices/heartbeat", json.RawMessage(hbPayload)); code != http.StatusUnauthorized {
+		t.Fatalf("shared API key must not be accepted on device endpoints, got %d", code)
 	}
 
 	// Enqueue an SMS while no device is registered -> QUEUED
@@ -390,18 +384,18 @@ func TestHeartbeatNotFoundAndOfflineAndPullFlow(t *testing.T) {
 		"ip_address": "10.0.2.15",
 		"port":       8080,
 	})
-	regReq := httptest.NewRequest(http.MethodPost, "/v1/devices/register", bytes.NewReader(regPayload))
-	regReq.Header.Set("X-API-Key", "test_api_key_123")
-	regReq.Header.Set("Content-Type", "application/json")
-	regW := httptest.NewRecorder()
-	r.ServeHTTP(regW, regReq)
-	if regW.Code != http.StatusCreated {
-		t.Fatalf("expected 201 register, got %d", regW.Code)
+	_ = regPayload
+	tok, _ := enrollDevice(t, r, "dev_nat_1", "10.0.2.15", 8080)
+
+	// A device may only pull its own queue.
+	other, _ := enrollDevice(t, r, "dev_other", "10.0.2.16", 8080)
+	if code, _ := apiCallAs(t, r, other, http.MethodPost, "/v1/devices/dev_nat_1/pull?limit=5", nil); code != http.StatusForbidden {
+		t.Fatalf("pulling another device's queue should be 403, got %d", code)
 	}
 
 	// Pull queued messages once -> claims 1
 	pullReq := httptest.NewRequest(http.MethodPost, "/v1/devices/dev_nat_1/pull?limit=5", nil)
-	pullReq.Header.Set("X-API-Key", "test_api_key_123")
+	pullReq.Header.Set("Authorization", "Bearer "+tok)
 	pullW := httptest.NewRecorder()
 	r.ServeHTTP(pullW, pullReq)
 	if pullW.Code != http.StatusOK {
@@ -422,7 +416,7 @@ func TestHeartbeatNotFoundAndOfflineAndPullFlow(t *testing.T) {
 
 	// Second pull -> 0 (idempotent claiming)
 	pullReq2 := httptest.NewRequest(http.MethodPost, "/v1/devices/dev_nat_1/pull?limit=5", nil)
-	pullReq2.Header.Set("X-API-Key", "test_api_key_123")
+	pullReq2.Header.Set("Authorization", "Bearer "+tok)
 	pullW2 := httptest.NewRecorder()
 	r.ServeHTTP(pullW2, pullReq2)
 	if err := json.Unmarshal(pullW2.Body.Bytes(), &pullRes); err != nil {
@@ -435,7 +429,7 @@ func TestHeartbeatNotFoundAndOfflineAndPullFlow(t *testing.T) {
 	// Mark device offline
 	offPayload, _ := json.Marshal(map[string]any{"device_id": "dev_nat_1"})
 	offReq := httptest.NewRequest(http.MethodPost, "/v1/devices/offline", bytes.NewReader(offPayload))
-	offReq.Header.Set("X-API-Key", "test_api_key_123")
+	offReq.Header.Set("Authorization", "Bearer "+tok)
 	offReq.Header.Set("Content-Type", "application/json")
 	offW := httptest.NewRecorder()
 	r.ServeHTTP(offW, offReq)
@@ -446,6 +440,7 @@ func TestHeartbeatNotFoundAndOfflineAndPullFlow(t *testing.T) {
 
 func TestOutboundSyncAndDeliveryRateBounds(t *testing.T) {
 	r, _, _, _ := setupTestServer(t)
+	tok, _ := enrollDevice(t, r, "android_gw_1", "127.0.0.1", 1)
 
 	// Sync mobile-originated outbound SMS
 	outboundPayload, _ := json.Marshal(map[string]any{
@@ -459,7 +454,7 @@ func TestOutboundSyncAndDeliveryRateBounds(t *testing.T) {
 		"latency_ms": 120,
 	})
 	outReq := httptest.NewRequest(http.MethodPost, "/v1/webhooks/mobile/outbound", bytes.NewReader(outboundPayload))
-	outReq.Header.Set("X-API-Key", "test_api_key_123")
+	outReq.Header.Set("Authorization", "Bearer "+tok)
 	outReq.Header.Set("Content-Type", "application/json")
 	outW := httptest.NewRecorder()
 	r.ServeHTTP(outW, outReq)
@@ -476,7 +471,7 @@ func TestOutboundSyncAndDeliveryRateBounds(t *testing.T) {
 		"timestamp": time.Now().UnixMilli(),
 	})
 	stReq := httptest.NewRequest(http.MethodPost, "/v1/webhooks/mobile/status", bytes.NewReader(statusPayload))
-	stReq.Header.Set("X-API-Key", "test_api_key_123")
+	stReq.Header.Set("Authorization", "Bearer "+tok)
 	stReq.Header.Set("Content-Type", "application/json")
 	stW := httptest.NewRecorder()
 	r.ServeHTTP(stW, stReq)

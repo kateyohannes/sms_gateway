@@ -70,4 +70,29 @@ CREATE TABLE dead_jobs (
 );
 CREATE INDEX idx_dead_jobs_queue ON dead_jobs(queue, failed_at DESC);
 `,
+	// 2: device enrollment (one-time codes) and per-device tokens
+	`
+CREATE TABLE enrollments (
+	id          TEXT PRIMARY KEY,
+	code_hash   TEXT    NOT NULL UNIQUE, -- sha256 of the one-time code; the code itself is never stored
+	name        TEXT    NOT NULL DEFAULT '',
+	created_at  INTEGER NOT NULL,
+	expires_at  INTEGER NOT NULL,
+	used_at     INTEGER,
+	device_id   TEXT    NOT NULL DEFAULT '',
+	revoked_at  INTEGER
+);
+CREATE INDEX idx_enrollments_created ON enrollments(created_at DESC);
+
+ALTER TABLE devices ADD COLUMN token_hash  TEXT    NOT NULL DEFAULT ''; -- sha256 of the device token
+ALTER TABLE devices ADD COLUMN enrolled_at INTEGER NOT NULL DEFAULT 0;
+CREATE INDEX idx_devices_token ON devices(token_hash) WHERE token_hash <> '';
+
+-- Server-generated secrets (e.g. the key gateway secrets are derived from).
+CREATE TABLE server_secrets (
+	name       TEXT PRIMARY KEY,
+	value      BLOB    NOT NULL,
+	created_at INTEGER NOT NULL
+);
+`,
 }

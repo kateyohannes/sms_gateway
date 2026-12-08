@@ -43,6 +43,11 @@ type Device struct {
 	LastHeartbeat  time.Time    `json:"last_heartbeat"`
 	CreatedAt      time.Time    `json:"created_at"`
 	UpdatedAt      time.Time    `json:"updated_at"`
+	// Enrolled is true while the device holds a valid device token.
+	Enrolled   bool       `json:"enrolled"`
+	EnrolledAt *time.Time `json:"enrolled_at,omitempty"`
+	// TokenHash is the sha256 of the device token (never serialized).
+	TokenHash string `json:"-"`
 }
 
 func (d *Device) GetBaseURL() string {

@@ -72,8 +72,8 @@ class WebhookForwarderService {
       final uri = _apiClient.resolveWebhookUrl(endpoint, '/webhooks/mobile/incoming');
       final res = await _apiClient.postJson(
         uri,
-        apiKey: settings.apiKey,
-        authMethod: settings.authMethod,
+        apiKey: settings.outgoingKey,
+        authMethod: settings.outgoingAuthMethod,
         body: {
           'event': 'sms.received',
           'id': event.id,
@@ -150,8 +150,8 @@ class WebhookForwarderService {
         // Caller-supplied URLs never receive the API key; they get an HMAC signature instead.
         final res = await _apiClient.postJson(
           target.uri,
-          apiKey: target.isCustom ? '' : settings.apiKey,
-          authMethod: settings.authMethod,
+          apiKey: target.isCustom ? '' : settings.outgoingKey,
+          authMethod: settings.outgoingAuthMethod,
           signingSecret: target.isCustom ? settings.apiKey : null,
           body: payload,
         );

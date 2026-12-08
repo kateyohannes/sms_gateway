@@ -94,7 +94,7 @@ class BackendSyncService {
     }
 
     final connectionChanged = prev.apiEndpoint != next.apiEndpoint ||
-        prev.apiKey != next.apiKey ||
+        prev.outgoingKey != next.outgoingKey ||
         prev.authMethod != next.authMethod ||
         prev.serverPort != next.serverPort ||
         prev.gatewayEnabled != next.gatewayEnabled ||
@@ -133,6 +133,37 @@ class BackendSyncService {
     }).toList();
   }
 
+  /// The id this phone uses on the backend: the enrolled id, else the local default.
+  String _idFor(SystemSettings settings) =>
+      settings.enrolledDeviceId.isNotEmpty ? settings.enrolledDeviceId : _deviceId;
+
+  /// Device details sent on registration and enrollment.
+  Future<Map<String, dynamic>> _deviceDetails(SystemSettings settings) async {
+    final subscriptions = await smsService.getSubscriptions();
+    final diag = await _readTelemetry();
+    final batteryLevel = (diag['batteryLevel'] as num?)?.toInt() ?? 100;
+    final networkType = (diag['networkType'] as String?) ?? '';
+    final networkOperator = (diag['networkOperator'] as String?) ?? '';
+    final signalDesc = [networkOperator, networkType]
+        .where((e) => e.trim().isNotEmpty)
+        .join(' • ');
+    final deviceModel = (diag['deviceModel'] as String?) ?? '';
+    final deviceName = deviceModel.isNotEmpty
+        ? '$deviceModel (${Platform.operatingSystem})'
+        : 'Mobile Gateway (${Platform.operatingSystem})';
+    final ipAddress = httpGatewayServer.localIp.isNotEmpty
+        ? httpGatewayServer.localIp
+        : '127.0.0.1';
+    return {
+      'name': deviceName,
+      'ip_address': ipAddress,
+      'port': httpGatewayServer.port,
+      'battery_level': batteryLevel,
+      'signal_strength': signalDesc.isNotEmpty ? signalDesc : 'Cellular Active',
+      'sim_slots': _buildSimSlotsPayload(subscriptions, settings),
+    };
+  }
+
   Future<bool> registerDevice() async {
     if (_disposed) return false;
     final settings = await settingsRepository.getSettings();
@@ -144,39 +175,15 @@ class BackendSyncService {
     }
 
     try {
-      final subscriptions = await smsService.getSubscriptions();
-      final diag = await _readTelemetry();
       final uri = _apiClient.resolveApiUrl(endpoint, '/devices/register');
-
-      final simSlots = _buildSimSlotsPayload(subscriptions, settings);
-      final batteryLevel = (diag['batteryLevel'] as num?)?.toInt() ?? 100;
-      final networkType = (diag['networkType'] as String?) ?? '';
-      final networkOperator = (diag['networkOperator'] as String?) ?? '';
-      final signalDesc = [networkOperator, networkType]
-          .where((e) => e.trim().isNotEmpty)
-          .join(' • ');
-      final deviceModel = (diag['deviceModel'] as String?) ?? '';
-      final deviceName = deviceModel.isNotEmpty
-          ? '$deviceModel (${Platform.operatingSystem})'
-          : 'Mobile Gateway (${Platform.operatingSystem})';
-
-      final ipAddress = httpGatewayServer.localIp.isNotEmpty
-          ? httpGatewayServer.localIp
-          : '127.0.0.1';
+      final details = await _deviceDetails(settings);
+      final id = _idFor(settings);
 
       final res = await _apiClient.postJson(
         uri,
-        apiKey: settings.apiKey,
-        authMethod: settings.authMethod,
-        body: {
-          'id': _deviceId,
-          'name': deviceName,
-          'ip_address': ipAddress,
-          'port': httpGatewayServer.port,
-          'battery_level': batteryLevel,
-          'signal_strength': signalDesc.isNotEmpty ? signalDesc : 'Cellular Active',
-          'sim_slots': simSlots,
-        },
+        apiKey: settings.outgoingKey,
+        authMethod: settings.outgoingAuthMethod,
+        body: {'id': id, ...details},
       );
 
       if (res.isSuccess) {
@@ -184,10 +191,12 @@ class BackendSyncService {
         _lastSyncAt = DateTime.now();
         await gatewayRepository.recordLog(
           level: LogLevel.auth,
-          message: 'Backend registered device $_deviceId ($ipAddress:${httpGatewayServer.port})',
+          message: 'Backend registered device $id (${details['ip_address']}:${httpGatewayServer.port})',
         );
         await pullPendingMessages();
         return true;
+      } else if (res.statusCode == HttpStatus.unauthorized) {
+        await _onUnauthorized(settings);
       } else {
         await gatewayRepository.recordLog(
           level: LogLevel.error,
@@ -203,6 +212,77 @@ class BackendSyncService {
       );
     }
     return false;
+  }
+
+  /// A 401 from the backend means this phone has no valid device token: it was
+  /// never enrolled, or an admin revoked it. Drop stale credentials and say so.
+  Future<void> _onUnauthorized(SystemSettings settings) async {
+    _isRegistered = false;
+    if (settings.isEnrolled) {
+      await settingsRepository.saveSettings(settings.withoutEnrollment());
+      await gatewayRepository.recordLog(
+        level: LogLevel.error,
+        message: 'Backend rejected this device token (revoked). Enroll again in Settings → Device enrollment.',
+        isError: true,
+      );
+    } else {
+      await gatewayRepository.recordLog(
+        level: LogLevel.error,
+        message: 'Backend requires enrollment: open Settings → Device enrollment and enter a code from the dashboard.',
+        isError: true,
+      );
+    }
+  }
+
+  /// Redeems a one-time enrollment code from the dashboard. On success the phone
+  /// stores its device token and gateway secret, switches to [endpoint], and registers.
+  Future<EnrollmentResult> enroll({required String endpoint, required String code}) async {
+    final url = endpoint.trim();
+    if (!url.startsWith('http')) {
+      return const EnrollmentResult.failure('Backend URL must start with http:// or https://');
+    }
+    if (code.replaceAll(RegExp(r'[\s-]'), '').length != 12) {
+      return const EnrollmentResult.failure('Enter the 12-character code, e.g. K7QM-2XRD-9PWA');
+    }
+    final settings = await settingsRepository.getSettings();
+    try {
+      final details = await _deviceDetails(settings);
+      final res = await _apiClient.postJson(
+        _apiClient.resolveApiUrl(url, '/devices/enroll'),
+        apiKey: '',
+        authMethod: settings.authMethod,
+        body: {'code': code.trim(), 'id': _deviceId, ...details},
+      );
+      final data = res.json?['data'];
+      if (!res.isSuccess || data is! Map) {
+        final msg = (res.json?['error_message'] as String?) ?? res.error ?? 'HTTP ${res.statusCode}';
+        await gatewayRepository.recordLog(level: LogLevel.error, message: 'Enrollment failed: $msg', isError: true);
+        return EnrollmentResult.failure(res.statusCode == 0 ? 'Cannot reach $url — same Wi-Fi? correct port?' : msg);
+      }
+      final device = (data['device'] as Map?) ?? const {};
+      final enrolledId = (device['id'] as String?) ?? _deviceId;
+      await settingsRepository.saveSettings(settings.copyWith(
+        apiEndpoint: url,
+        deviceToken: data['device_token'] as String? ?? '',
+        gatewaySecret: data['gateway_secret'] as String? ?? '',
+        enrolledDeviceId: enrolledId,
+        enrolledAt: DateTime.now().toUtc().toIso8601String(),
+        gatewayEnabled: true,
+      ));
+      await gatewayRepository.recordLog(level: LogLevel.auth, message: 'Enrolled with backend as $enrolledId');
+      await registerDevice();
+      return EnrollmentResult.success(enrolledId);
+    } catch (e) {
+      return EnrollmentResult.failure('Enrollment error: $e');
+    }
+  }
+
+  /// Forgets this phone's enrollment locally (an admin can also revoke it on the backend).
+  Future<void> forgetEnrollment() async {
+    final settings = await settingsRepository.getSettings();
+    await markOffline();
+    await settingsRepository.saveSettings(settings.withoutEnrollment());
+    await gatewayRepository.recordLog(level: LogLevel.auth, message: 'Enrollment removed from this phone');
   }
 
   Future<bool> sendHeartbeat() async {
@@ -228,10 +308,10 @@ class BackendSyncService {
 
       final res = await _apiClient.postJson(
         uri,
-        apiKey: settings.apiKey,
-        authMethod: settings.authMethod,
+        apiKey: settings.outgoingKey,
+        authMethod: settings.outgoingAuthMethod,
         body: {
-          'device_id': _deviceId,
+          'device_id': _idFor(settings),
           'battery_level': batteryLevel,
           'signal_strength': signalDesc.isNotEmpty ? signalDesc : 'Cellular Active',
           'uptime_sec': uptimeSec,
@@ -243,6 +323,10 @@ class BackendSyncService {
       if (res.statusCode == HttpStatus.notFound) {
         _isRegistered = false;
         return await registerDevice();
+      }
+      if (res.statusCode == HttpStatus.unauthorized) {
+        await _onUnauthorized(settings);
+        return false;
       }
 
       if (res.isSuccess) {
@@ -266,15 +350,15 @@ class BackendSyncService {
       final uri = _apiClient.resolveApiUrl(endpoint, '/devices/offline');
       final res = await _apiClient.postJson(
         uri,
-        apiKey: settings.apiKey,
-        authMethod: settings.authMethod,
-        body: {'device_id': _deviceId},
+        apiKey: settings.outgoingKey,
+        authMethod: settings.outgoingAuthMethod,
+        body: {'device_id': _idFor(settings)},
       );
       _isRegistered = false;
       if (res.isSuccess) {
         await gatewayRepository.recordLog(
           level: LogLevel.auth,
-          message: 'Device $_deviceId marked OFFLINE on backend',
+          message: 'Device ${_idFor(settings)} marked OFFLINE on backend',
         );
         return true;
       }
@@ -297,11 +381,11 @@ class BackendSyncService {
     int processed = 0;
 
     try {
-      final uri = _apiClient.resolveApiUrl(endpoint, '/devices/$_deviceId/pull?limit=10');
+      final uri = _apiClient.resolveApiUrl(endpoint, '/devices/${_idFor(settings)}/pull?limit=10');
       final res = await _apiClient.postJson(
         uri,
-        apiKey: settings.apiKey,
-        authMethod: settings.authMethod,
+        apiKey: settings.outgoingKey,
+        authMethod: settings.outgoingAuthMethod,
         body: const {},
       );
 
@@ -354,7 +438,7 @@ class BackendSyncService {
           ApiRequestItem(
             id: msgId,
             method: 'PULL',
-            path: '/v1/devices/$_deviceId/pull',
+            path: '/v1/devices/${_idFor(settings)}/pull',
             statusCode: isOk ? 200 : 502,
             statusText: isOk ? '200 OK' : '502 DISPATCH_FAILED',
             rawPayload: jsonEncode({
@@ -403,8 +487,8 @@ class BackendSyncService {
         if (!isOk) {
           await _apiClient.postJson(
             _apiClient.resolveApiUrl(endpoint, '/webhooks/mobile/status'),
-            apiKey: settings.apiKey,
-            authMethod: settings.authMethod,
+            apiKey: settings.outgoingKey,
+            authMethod: settings.outgoingAuthMethod,
             body: {
               'event': 'sms.status_update',
               'id': msgId,
@@ -440,8 +524,8 @@ class BackendSyncService {
       final uri = _apiClient.resolveApiUrl(endpoint, '/webhooks/mobile/outbound');
       final res = await _apiClient.postJson(
         uri,
-        apiKey: settings.apiKey,
-        authMethod: settings.authMethod,
+        apiKey: settings.outgoingKey,
+        authMethod: settings.outgoingAuthMethod,
         body: {
           'id': msg.id,
           'to': msg.fullRecipient ?? msg.recipient,
@@ -449,7 +533,7 @@ class BackendSyncService {
           'sim': simSlot,
           'sim_used': msg.simUsed,
           'priority': msg.priority,
-          'device_id': _deviceId,
+          'device_id': _idFor(settings),
           'status': msg.status == SmsStatus.processing ? 'SENDING' : msg.status.label.toUpperCase(),
           'latency_ms': latencyMs,
           'error_code': msg.errorCode ?? '',
@@ -475,4 +559,18 @@ class BackendSyncService {
       _apiClient.close();
     }
   }
+}
+
+/// Outcome of [BackendSyncService.enroll].
+class EnrollmentResult {
+  const EnrollmentResult.success(this.deviceId)
+      : ok = true,
+        error = null;
+  const EnrollmentResult.failure(this.error)
+      : ok = false,
+        deviceId = null;
+
+  final bool ok;
+  final String? deviceId;
+  final String? error;
 }

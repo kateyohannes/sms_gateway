@@ -121,10 +121,13 @@ void main() {
     // Verify Settings screen
     expect(find.text('System Settings'), findsOneWidget);
     expect(find.text('Gateway Status'), findsOneWidget);
+    expect(find.text('Device enrollment'), findsOneWidget);
+    expect(find.text('NOT ENROLLED'), findsOneWidget);
     expect(find.text('API Configuration'), findsOneWidget);
 
-    await tester.drag(find.byType(ListView), const Offset(0, -400));
-    await tester.pump(const Duration(milliseconds: 200));
+    // Scroll until the card is on screen rather than by a fixed offset, so adding
+    // cards above it does not break the test.
+    await tester.dragUntilVisible(find.text('Hardware & SIM'), find.byType(ListView), const Offset(0, -300));
     await tester.pump(const Duration(milliseconds: 200));
 
     expect(find.text('Hardware & SIM'), findsOneWidget);

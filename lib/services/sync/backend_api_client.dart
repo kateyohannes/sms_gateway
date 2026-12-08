@@ -95,7 +95,8 @@ class BackendApiClient {
 
   /// Checks whether an incoming request to the mobile embedded server matches [settings].
   bool isAuthorizedRequest(HttpHeaders headers, SystemSettings settings) {
-    final expectedKey = settings.apiKey.trim();
+    // Enrolled phones accept only their gateway secret, never the shared key.
+    final expectedKey = settings.incomingKey.trim();
     // Fail closed: with no key configured the gateway must not accept anyone.
     if (expectedKey.isEmpty) return false;
 

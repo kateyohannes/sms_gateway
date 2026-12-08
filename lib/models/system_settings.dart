@@ -22,6 +22,10 @@ class SystemSettings extends Equatable {
     required this.alertApiFailed,
     this.serverPort = 8080,
     this.serverHost = '0.0.0.0',
+    this.deviceToken = '',
+    this.gatewaySecret = '',
+    this.enrolledDeviceId = '',
+    this.enrolledAt = '',
   });
 
   final bool gatewayEnabled;
@@ -38,6 +42,23 @@ class SystemSettings extends Equatable {
   final int serverPort;
   final String serverHost;
 
+  /// Set by device enrollment (POST /v1/devices/enroll).
+  /// deviceToken authenticates this phone to the backend; gatewaySecret is what
+  /// the backend presents when it pushes an SMS to this phone.
+  final String deviceToken;
+  final String gatewaySecret;
+  final String enrolledDeviceId;
+  final String enrolledAt; // ISO-8601
+
+  bool get isEnrolled => deviceToken.isNotEmpty;
+
+  /// Credential for requests this phone makes to the backend.
+  String get outgoingKey => isEnrolled ? deviceToken : apiKey;
+  String get outgoingAuthMethod => isEnrolled ? 'Bearer Token' : authMethod;
+
+  /// Credential the backend must present when it calls this phone.
+  String get incomingKey => isEnrolled ? gatewaySecret : apiKey;
+
   SystemSettings copyWith({
     bool? gatewayEnabled,
     String? apiEndpoint,
@@ -52,6 +73,10 @@ class SystemSettings extends Equatable {
     bool? alertApiFailed,
     int? serverPort,
     String? serverHost,
+    String? deviceToken,
+    String? gatewaySecret,
+    String? enrolledDeviceId,
+    String? enrolledAt,
   }) {
     return SystemSettings(
       gatewayEnabled: gatewayEnabled ?? this.gatewayEnabled,
@@ -67,8 +92,16 @@ class SystemSettings extends Equatable {
       alertApiFailed: alertApiFailed ?? this.alertApiFailed,
       serverPort: serverPort ?? this.serverPort,
       serverHost: serverHost ?? this.serverHost,
+      deviceToken: deviceToken ?? this.deviceToken,
+      gatewaySecret: gatewaySecret ?? this.gatewaySecret,
+      enrolledDeviceId: enrolledDeviceId ?? this.enrolledDeviceId,
+      enrolledAt: enrolledAt ?? this.enrolledAt,
     );
   }
+
+  /// Settings with enrollment credentials removed (after revoke / "forget").
+  SystemSettings withoutEnrollment() =>
+      copyWith(deviceToken: '', gatewaySecret: '', enrolledDeviceId: '', enrolledAt: '');
 
   Map<String, dynamic> toJson() {
     return {
@@ -85,6 +118,10 @@ class SystemSettings extends Equatable {
       'alertApiFailed': alertApiFailed,
       'serverPort': serverPort,
       'serverHost': serverHost,
+      'deviceToken': deviceToken,
+      'gatewaySecret': gatewaySecret,
+      'enrolledDeviceId': enrolledDeviceId,
+      'enrolledAt': enrolledAt,
     };
   }
 
@@ -108,6 +145,10 @@ class SystemSettings extends Equatable {
       alertApiFailed: json['alertApiFailed'] as bool? ?? false,
       serverPort: json['serverPort'] as int? ?? 8080,
       serverHost: json['serverHost'] as String? ?? '0.0.0.0',
+      deviceToken: json['deviceToken'] as String? ?? '',
+      gatewaySecret: json['gatewaySecret'] as String? ?? '',
+      enrolledDeviceId: json['enrolledDeviceId'] as String? ?? '',
+      enrolledAt: json['enrolledAt'] as String? ?? '',
     );
   }
 
@@ -126,5 +167,9 @@ class SystemSettings extends Equatable {
         alertApiFailed,
         serverPort,
         serverHost,
+        deviceToken,
+        gatewaySecret,
+        enrolledDeviceId,
+        enrolledAt,
       ];
 }
