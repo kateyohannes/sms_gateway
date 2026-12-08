@@ -30,9 +30,29 @@ void main() {
     port = backend.port;
     backend.listen((req) async {
       hits++;
-      final ok = req.headers.value('authorization') == 'Bearer gwd_ok';
-      req.response.statusCode = req.uri.path.endsWith('/devices/verify') && !ok ? 401 : status;
+      // gwd_ok: valid on a current backend. gwd_old: valid on a backend that predates
+      // /devices/verify (answers it with 401, but heartbeats work). Anything else: revoked.
+      final auth = req.headers.value('authorization');
+      final path = req.uri.path;
+      final rejected = path.endsWith('/devices/verify')
+          ? auth != 'Bearer gwd_ok'
+          : path.contains('/devices/') && auth != 'Bearer gwd_ok' && auth != 'Bearer gwd_old';
       req.response.headers.contentType = ContentType.json;
+      if (path.endsWith('/devices/enroll')) {
+        await utf8.decodeStream(req);
+        req.response.statusCode = 201;
+        req.response.write(jsonEncode({
+          'success': true,
+          'data': {
+            'device': {'id': 'dev_qr'},
+            'device_token': 'gwd_ok',
+            'gateway_secret': 'gws_x',
+          },
+        }));
+        await req.response.close();
+        return;
+      }
+      req.response.statusCode = rejected ? 401 : status;
       req.response.write(jsonEncode({
         'success': true,
         'data': {'n': hits, 'tokenized': true},
@@ -144,11 +164,30 @@ void main() {
       expect(cache.isTokenized, isFalse);
     });
 
+    test('older backend without /devices/verify: a working heartbeat keeps the token', () async {
+      await enrollAs('gwd_old');
+      expect(await sync.verifyEnrollment(), isTrue);
+      expect((await settingsRepo.getSettings()).isEnrolled, isTrue);
+      expect(cache.isTokenized, isTrue);
+    });
+
     test('backend unreachable: the stored token is trusted', () async {
       await enrollAs('gwd_ok');
       await backend.close(force: true);
       expect(await sync.verifyEnrollment(), isTrue);
       expect((await settingsRepo.getSettings()).isEnrolled, isTrue);
+    });
+
+    test('enroll marks the token verified before the enrolled settings are announced', () async {
+      DateTime? verifiedWhenAnnounced;
+      final sub = settingsRepo.watchSettings().listen((st) {
+        if (st.isEnrolled) verifiedWhenAnnounced = cache.verifiedAt;
+      });
+      final result = await sync.enroll(endpoint: 'http://127.0.0.1:$port/v1', code: 'K7QM-2XRD-9PWA');
+      await sub.cancel();
+      expect(result.ok, isTrue);
+      // The gate reacts to that announcement; a verified mark means it won't re-check the new token.
+      expect(verifiedWhenAnnounced, isNotNull);
     });
 
     test('no token at all: not tokenized', () async {

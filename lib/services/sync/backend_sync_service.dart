@@ -262,6 +262,9 @@ class BackendSyncService {
       }
       final device = (data['device'] as Map?) ?? const {};
       final enrolledId = (device['id'] as String?) ?? _deviceId;
+      // Mark verified before saving: saving wakes the enrollment gate, which
+      // would otherwise re-check the brand-new token against the backend.
+      await _apiClient.cache?.markTokenized(verified: true);
       await settingsRepository.saveSettings(settings.copyWith(
         apiEndpoint: url,
         deviceToken: data['device_token'] as String? ?? '',
@@ -270,7 +273,6 @@ class BackendSyncService {
         enrolledAt: DateTime.now().toUtc().toIso8601String(),
         gatewayEnabled: true,
       ));
-      await _apiClient.cache?.markTokenized(verified: true);
       await gatewayRepository.recordLog(level: LogLevel.auth, message: 'Enrolled with backend as $enrolledId');
       await registerDevice();
       return EnrollmentResult.success(enrolledId);
@@ -315,8 +317,15 @@ class BackendSyncService {
       return true;
     }
     if (res.statusCode == 401 || res.statusCode == 403) {
-      await _onUnauthorized(settings);
-      return false;
+      // Backends built before /devices/verify answer it with 401 too (their
+      // router treats it as the admin-only /devices/{id}). Confirm with a
+      // heartbeat, which every backend version authenticates with the device
+      // token; a heartbeat 401 clears the credentials itself.
+      if (await sendHeartbeat()) {
+        await cache?.markTokenized(verified: true);
+        return true;
+      }
+      return (await settingsRepository.getSettings()).isEnrolled;
     }
     await cache?.markTokenized(verified: false);
     return true;
